@@ -1,0 +1,74 @@
+{
+  "manifest_version": 3,
+  "name": "Виджет консоли Яндекс Игр",
+  "version": "1.0.0",
+  "description": "Просмотр дневного дохода, общий график по всем играм и дополнительный функционал консоли разработчика",
+  "permissions": [
+    "storage"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Виджет консоли Яндекс Игр",
+    "default_icon": {
+      "16": "icons/logo-16.png",
+      "20": "icons/logo-20.png",
+      "24": "icons/logo-24.png",
+      "32": "icons/logo-32.png",
+      "40": "icons/logo-40.png",
+      "48": "icons/logo-48.png",
+      "64": "icons/logo-64.png",
+      "128": "icons/logo-128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/logo-16.png",
+    "20": "icons/logo-20.png",
+    "24": "icons/logo-24.png",
+    "32": "icons/logo-32.png",
+    "40": "icons/logo-40.png",
+    "48": "icons/logo-48.png",
+    "64": "icons/logo-64.png",
+    "128": "icons/logo-128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://games.yandex.ru/console*",
+        "https://games.yandex.com/console*",
+        "https://yandex.ru/games/console*",
+        "https://yandex.com/games/console*"
+      ],
+      "js": [
+        "page-reverse.js"
+      ],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://games.yandex.ru/console*",
+        "https://games.yandex.com/console*",
+        "https://yandex.ru/games/console*",
+        "https://yandex.com/games/console*"
+      ],
+      "js": [
+        "revenue.js",
+        "charts.js",
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "YandexGamesConsole-widget@bainami",
+      "strict_min_version": "128.0"
+    }
+  },
+  "host_permissions": [
+    "https://games.yandex.ru/*",
+    "https://games.yandex.com/*",
+    "https://yandex.ru/games/console*",
+    "https://yandex.com/games/console*"
+  ]
+}
