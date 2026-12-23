@@ -336,16 +336,18 @@ function ygRevenueClient(origin) {
     const epoch = session.epoch;
     const reqOrg = ctx.organization ? String(ctx.organization) : null;
     let boot = null;
+    let usedReqOrg = false;
     if (reqOrg) {
       try {
         boot = await newConsoleGet('bootstrap', { organization: reqOrg }, epoch);
+        if (boot) usedReqOrg = true;
       } catch (_) {}
     }
     if (!boot) {
       boot = await newConsoleGet('bootstrap', {}, epoch);
     }
     const bootOrgId = boot && boot.catalogScope && boot.catalogScope.organization && boot.catalogScope.organization.id;
-    const orgId = reqOrg || (bootOrgId != null ? String(bootOrgId) : null);
+    const orgId = (usedReqOrg && reqOrg) || (bootOrgId != null ? String(bootOrgId) : reqOrg);
     let contextKey = boot && boot.contextKey;
     if (reqOrg && String(bootOrgId || '') !== reqOrg) {
       const perfCtx = findPerfContextForOrg(reqOrg);

@@ -3,8 +3,7 @@
   const HOST_ID = 'yg-revenue-subbar-v14';
   const STYLE_ID = 'yg-console-enhancer-styles-v14';
 
-  const KEY_PINS = 'ygPinnedGames';
-  const KEY_PIN_META = 'ygPinnedGamesMeta';
+  const KEY_PINS_BY_SCOPE = 'ygPinnedGamesByScopeV1';
   const KEY_SETTINGS = 'ygWidgetSettingsV14';
   const KEY_CACHE = 'ygRevenueCacheV146';
   const KEY_CONSOLE_DARK = 'ygConsoleDarkTheme';
@@ -13,6 +12,7 @@
   if (document.getElementById(HOST_ID)) return;
 
   let isMutatingList = false;
+  let pendingEnhancement = false;
   const client = ygRevenueClient(location.origin);
   const { getPeriods, fmtShortRuDate, shiftIsoDate, fetchClassicRange, fetchNewConsoleDailyRange } = client;
   let scope = null;
@@ -35,6 +35,7 @@
     },
     pinnedIds: [],
     pinnedMeta: {},
+    pinsByScope: {},
     settings: {
       reverseOrder: false,
       showThisMonth: true,
@@ -269,6 +270,31 @@
     }
   }
 
+  function getPinScopeKey() {
+    const org = scope?.api?.orgId || scope?.organization || getOrgParam();
+    if (org) return `org:${org}`;
+    const rel = scope?.relation || getRelationContext();
+    if (rel) return `rel:${rel}`;
+    const parts = scope?.headerParts || getHeaderAccountParts();
+    const sig = [parts.partner, parts.avatar].filter(Boolean).join('|');
+    return sig ? `hdr:${sig}` : null;
+  }
+
+  function applyPinsForCurrentScope() {
+    const pKey = getPinScopeKey();
+    const bucket = pKey && state.pinsByScope && state.pinsByScope[pKey] ? state.pinsByScope[pKey] : null;
+    state.pinnedIds = Array.isArray(bucket?.ids) ? [...bucket.ids] : [];
+    state.pinnedMeta = bucket?.meta && typeof bucket.meta === 'object' ? { ...bucket.meta } : {};
+  }
+
+  function saveCurrentScopePins() {
+    const pKey = getPinScopeKey();
+    if (!pKey) return Promise.resolve();
+    const nextMap = { ...(state.pinsByScope || {}), [pKey]: { ids: [...state.pinnedIds], meta: { ...state.pinnedMeta } } };
+    state.pinsByScope = nextMap;
+    return storageSet({ [KEY_PINS_BY_SCOPE]: nextMap });
+  }
+
   function switchReport() {
     if (!consoleHeader || !consoleHeader.isConnected) mountWidgetInHeaderGap();
     const game = selectedGame();
@@ -283,13 +309,13 @@
     // adopt the updated scope metadata without wiping loaded numbers back to skeletons.
     const sameOrg = scope && (
       scope.orgParam === orgParam ||
-      (!scope.orgParam && orgParam && scope.api?.orgId && String(scope.api.orgId) === String(orgParam))
+      (orgParam && scope.api?.orgId && String(scope.api.orgId) === String(orgParam))
     );
     if (scope && scope.game === game && scope.relation === relation && sameOrg) {
       if (Date.now() - lastResizeAt < 1500) return;
       const prev = scope.headerParts || { partner: '', avatar: '' };
       const partnerChanged = !orgParam && Boolean(prev.partner && headerParts.partner && prev.partner !== headerParts.partner);
-      const avatarChanged = Boolean(prev.avatar && headerParts.avatar && prev.avatar !== headerParts.avatar);
+      const avatarChanged = !orgParam && Boolean(prev.avatar && headerParts.avatar && prev.avatar !== headerParts.avatar);
       if (!partnerChanged && !avatarChanged) {
         const merged = {
           partner: headerParts.partner || prev.partner,
@@ -318,6 +344,8 @@
     }
 
     scope = { game, relation, orgParam, organization: orgParam || null, headerParts, accountKey, key };
+    applyPinsForCurrentScope();
+    if (accountChanged) applyGameListEnhancements(true);
     storageSet({ ygLastConsole: { origin: location.origin, relation, organization: orgParam || null, accountKey } });
     state.data = { byDate: {}, thismonth: null, lastmonth: null };
     state.pendingDays.clear();
@@ -343,6 +371,7 @@
       const result = await client.readReport(ctx);
       if (scope !== ctx) return;
       ctx.loadedAt = Date.now();
+      applyPinsForCurrentScope();
       reports.set(ctx.key, { report: result, loadedAt: ctx.loadedAt, api: { mode: ctx.mode, api: ctx.api } });
       useReport(result);
       state.error = null;
@@ -364,6 +393,7 @@
       if (scope !== ctx) return;
       state.loading = false;
       render();
+      applyGameListEnhancements(true);
     }
   }
 
@@ -949,9 +979,13 @@
   }
 
   async function togglePin(gameId, rowMeta = null) {
-    const fresh = await storageGet([KEY_PINS, KEY_PIN_META]);
-    const list = Array.isArray(fresh[KEY_PINS]) ? [...fresh[KEY_PINS]] : [...state.pinnedIds];
-    const metaMap = { ...(fresh[KEY_PIN_META] || state.pinnedMeta || {}) };
+    const pKey = getPinScopeKey();
+    if (!pKey) return;
+    const fresh = await storageGet([KEY_PINS_BY_SCOPE]);
+    const allScopes = { ...(fresh[KEY_PINS_BY_SCOPE] || state.pinsByScope || {}) };
+    const bucket = allScopes[pKey] || {};
+    const list = Array.isArray(bucket.ids) ? [...bucket.ids] : [...state.pinnedIds];
+    const metaMap = { ...(bucket.meta || state.pinnedMeta || {}) };
 
     const idx = list.indexOf(gameId);
     if (idx >= 0) {
@@ -966,14 +1000,20 @@
 
     state.pinnedIds = list;
     state.pinnedMeta = metaMap;
-    await storageSet({ [KEY_PINS]: list, [KEY_PIN_META]: metaMap });
-    applyGameListEnhancements();
+    allScopes[pKey] = { ids: list, meta: metaMap };
+    state.pinsByScope = allScopes;
+    await storageSet({ [KEY_PINS_BY_SCOPE]: allScopes });
+    applyGameListEnhancements(true);
   }
 
-  function applyGameListEnhancements() {
+  function applyGameListEnhancements(force = false) {
     syncConsoleTheme(false);
     mountWidgetInHeaderGap();
-    if (isMutatingList || selectedGame()) return;
+    if (selectedGame()) return;
+    if (isMutatingList) {
+      if (force) pendingEnhancement = true;
+      return;
+    }
     injectEnhancerStyles();
     const found = findGameTableOrList();
     if (!found) return;
@@ -1030,7 +1070,7 @@
     });
 
     if (metaUpdated) {
-      storageSet({ [KEY_PIN_META]: state.pinnedMeta });
+      saveCurrentScopePins();
     }
 
     const eligibleMissingPinnedIds = state.pinnedIds.filter((gid) => {
@@ -1123,7 +1163,13 @@
         });
       }
     } finally {
-      setTimeout(() => { isMutatingList = false; }, 60);
+      setTimeout(() => {
+        isMutatingList = false;
+        if (pendingEnhancement) {
+          pendingEnhancement = false;
+          applyGameListEnhancements();
+        }
+      }, 60);
     }
   }
 
@@ -1658,30 +1704,6 @@
       accent-color: #ffcc00;
       cursor: pointer;
     }
-    .pop-btn {
-      margin-top: 4px;
-      appearance: none;
-      border: 1px solid #e5e7eb;
-      background: #f9fafb;
-      color: #374151;
-      border-radius: 7px;
-      padding: 6px 8px;
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-      text-align: center;
-    }
-    .pop-btn:hover {
-      background: #f3f4f6;
-    }
-    .bar.dark .pop-btn {
-      border-color: #3f3f46;
-      background: #2e2e34;
-      color: #e4e4e7;
-    }
-    .bar.dark .pop-btn:hover {
-      background: #3f3f46;
-    }
   `;
 
   const root = document.createElement('div');
@@ -1869,7 +1891,6 @@
             <span>Показывать «Прогноз»</span>
             <input type="checkbox" id="opt-forecast" ${s.showForecast ? 'checked' : ''} />
           </label>
-          ${state.pinnedIds.length > 0 ? `<button type="button" class="pop-btn" id="btn-clear-pins">Сбросить закрепления (${state.pinnedIds.length})</button>` : ''}
         </div>
       `
       : '';
@@ -1953,13 +1974,6 @@
       shadow.getElementById('opt-lastmonth')?.addEventListener('change', (e) => saveSettings({ showLastMonth: e.target.checked }));
       shadow.getElementById('opt-average')?.addEventListener('change', e => saveSettings({ showAverage: e.target.checked }));
       shadow.getElementById('opt-forecast')?.addEventListener('change', e => saveSettings({ showForecast: e.target.checked }));
-      shadow.getElementById('btn-clear-pins')?.addEventListener('click', async () => {
-        state.pinnedIds = [];
-        state.pinnedMeta = {};
-        await storageSet({ [KEY_PINS]: [], [KEY_PIN_META]: {} });
-        applyGameListEnhancements();
-        render();
-      });
     }
   }
 
@@ -2148,14 +2162,11 @@
     let shouldReapplyList = false;
     let shouldRerender = false;
 
-    if (changes[KEY_PINS] && Array.isArray(changes[KEY_PINS].newValue)) {
-      state.pinnedIds = changes[KEY_PINS].newValue;
+    if (changes[KEY_PINS_BY_SCOPE] && changes[KEY_PINS_BY_SCOPE].newValue) {
+      state.pinsByScope = changes[KEY_PINS_BY_SCOPE].newValue;
+      applyPinsForCurrentScope();
       shouldReapplyList = true;
       shouldRerender = true;
-    }
-    if (changes[KEY_PIN_META] && changes[KEY_PIN_META].newValue) {
-      state.pinnedMeta = changes[KEY_PIN_META].newValue;
-      shouldReapplyList = true;
     }
     if (changes[KEY_SETTINGS] && changes[KEY_SETTINGS].newValue) {
       state.settings = { ...state.settings, ...changes[KEY_SETTINGS].newValue };
@@ -2165,20 +2176,22 @@
     }
     if (changes[KEY_CACHE] && changes[KEY_CACHE].newValue) {
       const c = changes[KEY_CACHE].newValue;
-      if (!scope?.game && (c.relation || null) === scope?.relation && (c.organization || null) === (scope?.organization || null) && (!c.accountKey || c.accountKey === scope?.accountKey) && c.data && c.latestAvailableDate) {
+      if (!state.loading && !scope?.game && (c.relation || null) === scope?.relation && (c.organization || null) === (scope?.organization || null) && (!c.accountKey || c.accountKey === scope?.accountKey) && c.data && c.latestAvailableDate) {
         useReport(c);
         shouldRerender = true;
       }
     }
 
     if (shouldRerender) render();
-    if (shouldReapplyList) applyGameListEnhancements();
+    if (shouldReapplyList) applyGameListEnhancements(true);
   });
 
   async function syncFromStorage() {
-    const saved = await storageGet([KEY_PINS, KEY_PIN_META, KEY_SETTINGS]);
-    if (Array.isArray(saved[KEY_PINS])) state.pinnedIds = saved[KEY_PINS];
-    if (saved[KEY_PIN_META]) state.pinnedMeta = saved[KEY_PIN_META];
+    const saved = await storageGet([KEY_PINS_BY_SCOPE, KEY_SETTINGS]);
+    if (saved[KEY_PINS_BY_SCOPE]) {
+      state.pinsByScope = saved[KEY_PINS_BY_SCOPE];
+      applyPinsForCurrentScope();
+    }
     if (saved[KEY_SETTINGS]) state.settings = { ...state.settings, ...saved[KEY_SETTINGS] };
     syncReverseFlag();
     syncConsoleTheme(true);
@@ -2205,11 +2218,10 @@
     storageSet({ [KEY_CONSOLE_DARK]: state.isDark });
 
     render();
-    const saved = await storageGet([KEY_SETTINGS, KEY_CACHE, KEY_PINS, KEY_PIN_META]);
+    const saved = await storageGet([KEY_SETTINGS, KEY_CACHE, KEY_PINS_BY_SCOPE]);
     if (saved[KEY_SETTINGS]) state.settings = { ...state.settings, ...saved[KEY_SETTINGS] };
     syncReverseFlag();
-    if (Array.isArray(saved[KEY_PINS])) state.pinnedIds = saved[KEY_PINS];
-    if (saved[KEY_PIN_META]) state.pinnedMeta = saved[KEY_PIN_META];
+    if (saved[KEY_PINS_BY_SCOPE]) state.pinsByScope = saved[KEY_PINS_BY_SCOPE];
     const refreshScope = () => switchReport();
     window.addEventListener('hashchange', refreshScope);
     window.addEventListener('popstate', refreshScope);
